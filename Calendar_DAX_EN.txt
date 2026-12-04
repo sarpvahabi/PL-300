@@ -1,0 +1,122 @@
+-- =====================================================================
+--  CALENDAR TABLE - DAX (CALCULATED TABLE) - ENGLISH
+--  Usage: Power BI Desktop > Modeling > New table > paste everything.
+--  Then: "Mark as date table" (Date column) and set "Sort by column"
+--  for the text columns (see end of file).
+-- =====================================================================
+DimDate =
+-- ============================ PARAMETERS ============================
+VAR _StartYear = 2020              -- First year of the calendar
+VAR _YearsAhead = 1                -- Years to generate after the current year
+VAR _FiscalStartMonth = 1          -- First month of the fiscal year (1 = January, e.g. 7 = July)
+VAR _UtcOffsetHours = 3            -- Türkiye = UTC+3 (Power BI Service runs in UTC)
+
+-- Holidays whose date changes every year. The row below is an example;
+-- replace with your own country's list and verify against an official source.
+VAR _MovableHolidays =
+    SELECTCOLUMNS (
+        {
+            ( DATE ( 2026, 4, 3 ), "Good Friday" )
+        },
+        "@HolidayDate", [Value1],
+        "@HolidayName", [Value2]
+    )
+
+-- ============================ PREPARATION ============================
+VAR _Now = UTCNOW () + _UtcOffsetHours / 24
+VAR _Today = DATE ( YEAR ( _Now ), MONTH ( _Now ), DAY ( _Now ) )
+VAR _TodayWeekStart = _Today - WEEKDAY ( _Today, 2 ) + 1
+VAR _TodayMonthIdx = YEAR ( _Today ) * 12 + MONTH ( _Today )
+VAR _TodayQuarterIdx = YEAR ( _Today ) * 4 + QUARTER ( _Today )
+VAR _Dates =
+    CALENDAR ( DATE ( _StartYear, 1, 1 ), DATE ( YEAR ( _Today ) + _YearsAhead, 12, 31 ) )
+
+-- ============================ COLUMNS ============================
+RETURN
+    GENERATE (
+        _Dates,
+        VAR _d = [Date]
+        VAR _y = YEAR ( _d )
+        VAR _m = MONTH ( _d )
+        VAR _q = QUARTER ( _d )
+        VAR _day = DAY ( _d )
+        VAR _wd = WEEKDAY ( _d, 2 )                      -- 1 = Monday
+        VAR _Thursday = _d - _wd + 4                     -- ISO 8601: Thursday of the week
+        VAR _IsoYear = YEAR ( _Thursday )
+        VAR _IsoWeek = WEEKNUM ( _d, 21 )
+        VAR _WeekStart = _d - _wd + 1
+        VAR _MonthEnd = EOMONTH ( _d, 0 )
+        VAR _fm = MOD ( _m - _FiscalStartMonth, 12 ) + 1
+        VAR _fy = IF ( _FiscalStartMonth = 1 || _m < _FiscalStartMonth, _y, _y + 1 )  -- named after ending year
+        VAR _fq = ROUNDUP ( _fm / 3, 0 )
+        VAR _FixedHoliday =
+            SWITCH (
+                TRUE (),
+                _m = 1 && _day = 1, "New Year's Day",
+                _m = 12 && _day = 25, "Christmas Day"
+            )
+        VAR _MovableHoliday =
+            MAXX ( FILTER ( _MovableHolidays, [@HolidayDate] = _d ), [@HolidayName] )
+        VAR _HolidayName = COALESCE ( _FixedHoliday, _MovableHoliday )
+        VAR _IsHoliday = NOT ISBLANK ( _HolidayName )
+        VAR _IsWeekend = _wd >= 6
+        RETURN
+            ROW (
+                "Date Key", _y * 10000 + _m * 100 + _day,
+                "Year", _y,
+                "Quarter No", _q,
+                "Quarter", "Q" & _q,
+                "Year Quarter", _y & " Q" & _q,
+                "Year Quarter Key", _y * 10 + _q,
+                "Month No", _m,
+                "Month", FORMAT ( _d, "MMMM", "en-US" ),
+                "Month Short", FORMAT ( _d, "MMM", "en-US" ),
+                "Year Month", FORMAT ( _d, "yyyy-MM" ),
+                "Year Month Key", _y * 100 + _m,
+                "Month Year", FORMAT ( _d, "MMM yyyy", "en-US" ),
+                "Day", _day,
+                "Day of Year", INT ( _d - DATE ( _y, 1, 1 ) ) + 1,
+                "Weekday No", _wd,
+                "Weekday", FORMAT ( _d, "dddd", "en-US" ),
+                "Weekday Short", FORMAT ( _d, "ddd", "en-US" ),
+                "ISO Week", _IsoWeek,
+                "ISO Year", _IsoYear,
+                "ISO Year Week", _IsoYear & "-W" & FORMAT ( _IsoWeek, "00" ),
+                "ISO Year Week Key", _IsoYear * 100 + _IsoWeek,
+                "Week Start", _WeekStart,
+                "Week End", _WeekStart + 6,
+                "Month Start", DATE ( _y, _m, 1 ),
+                "Month End", _MonthEnd,
+                "Days in Month", DAY ( _MonthEnd ),
+                "Is Weekend", _IsWeekend,
+                "Is Holiday", _IsHoliday,
+                "Holiday Name", _HolidayName,
+                "Is Working Day", NOT _IsWeekend && NOT _IsHoliday,
+                "Is Month End", _d = _MonthEnd,
+                "Fiscal Year No", _fy,
+                "Fiscal Year", "FY" & _fy,
+                "Fiscal Quarter No", _fq,
+                "Fiscal Quarter", "FQ" & _fq,
+                "Fiscal Month No", _fm,
+                "Day Offset", INT ( _d - _Today ),
+                "Week Offset", INT ( INT ( _WeekStart - _TodayWeekStart ) / 7 ),
+                "Month Offset", _y * 12 + _m - _TodayMonthIdx,
+                "Quarter Offset", _y * 4 + _q - _TodayQuarterIdx,
+                "Year Offset", _y - YEAR ( _Today ),
+                "Is Past or Today", _d <= _Today
+            )
+    )
+
+-- =====================================================================
+--  "Sort by column" mappings:
+--    Month, Month Short       -> Month No
+--    Month Year, Year Month   -> Year Month Key
+--    Quarter                  -> Quarter No
+--    Year Quarter             -> Year Quarter Key
+--    Weekday, Weekday Short   -> Weekday No
+--    ISO Year Week            -> ISO Year Week Key
+--    Fiscal Year              -> Fiscal Year No
+--    Fiscal Quarter           -> Fiscal Quarter No
+--  Set the data type of Week Start / Week End / Month Start / Month End
+--  to "Date" (DAX produces them as date/time).
+-- =====================================================================

@@ -1,0 +1,192 @@
+// =====================================================================
+//  TAKVİM TABLOSU - POWER QUERY (M) - TÜRKÇE
+//  Kullanım: Power BI / Excel > Veri Al > Boş Sorgu > Gelişmiş Düzenleyici
+//            içine yapıştırın, sorgu adını "Takvim" yapın.
+//  Yükledikten sonra: tabloyu "Tarih tablosu olarak işaretle" (Tarih sütunu),
+//  metin sütunlarını ilgili "Sıra / No" sütununa göre sıralayın (dosya sonu).
+// =====================================================================
+let
+    // ============================ PARAMETRELER ============================
+    BaslangicYili      = 2020,      // Takvimin ilk yılı (1 Ocak'tan başlar)
+    IleriYilSayisi     = 1,         // Bugünün yılından sonra kaç yıl üretilecek
+    MaliYilBaslangicAy = 1,         // Mali yılın ilk ayı (1 = Ocak; özel hesap dönemi için örn. 7)
+    Kultur             = "tr-TR",   // Ay / gün adlarının dili
+    UtcFarkiSaat       = 3,         // Türkiye = UTC+3 (Power BI Service UTC çalışır)
+    HaftaSonuGunleri   = {6, 7},    // 1 = Pazartesi ... 7 = Pazar (Cumartesi çalışılıyorsa {7})
+
+    // Her yıl aynı güne denk gelen resmi tatiller: {Ay, Gün, Ad}
+    SabitTatiller = {
+        {1, 1,   "Yılbaşı"},
+        {4, 23,  "Ulusal Egemenlik ve Çocuk Bayramı"},
+        {5, 1,   "Emek ve Dayanışma Günü"},
+        {5, 19,  "Atatürk'ü Anma, Gençlik ve Spor Bayramı"},
+        {7, 15,  "Demokrasi ve Millî Birlik Günü"},
+        {8, 30,  "Zafer Bayramı"},
+        {10, 29, "Cumhuriyet Bayramı"}
+    },
+
+    // Tarihi her yıl değişen tatiller (dini bayramlar, idari izinler).
+    // DİKKAT: Aşağıdaki 2026 tarihleri örnektir; resmi kaynaktan DOĞRULAYIN
+    // ve diğer yılları kendiniz ekleyin. Yarım günler (arife, 28 Ekim) dahil değildir.
+    DegiskenTatiller = #table(
+        type table [Tarih = date, Ad = text],
+        {
+            {#date(2026, 3, 20), "Ramazan Bayramı 1. Gün"},
+            {#date(2026, 3, 21), "Ramazan Bayramı 2. Gün"},
+            {#date(2026, 3, 22), "Ramazan Bayramı 3. Gün"},
+            {#date(2026, 5, 27), "Kurban Bayramı 1. Gün"},
+            {#date(2026, 5, 28), "Kurban Bayramı 2. Gün"},
+            {#date(2026, 5, 29), "Kurban Bayramı 3. Gün"},
+            {#date(2026, 5, 30), "Kurban Bayramı 4. Gün"}
+        }
+    ),
+
+    // ============================ HAZIRLIK ============================
+    Bugun         = Date.From(DateTimeZone.RemoveZone(DateTimeZone.SwitchZone(DateTimeZone.UtcNow(), UtcFarkiSaat))),
+    BitisYili     = Date.Year(Bugun) + IleriYilSayisi,
+    BaslangicTarihi = #date(BaslangicYili, 1, 1),
+    BitisTarihi   = #date(BitisYili, 12, 31),
+    TarihListesi  = List.Dates(BaslangicTarihi, Duration.Days(BitisTarihi - BaslangicTarihi) + 1, #duration(1, 0, 0, 0)),
+
+    Yillar = {BaslangicYili..BitisYili},
+    SabitTablo = #table(
+        type table [Tarih = date, Ad = text],
+        List.Combine(List.Transform(Yillar, (y) => List.Transform(SabitTatiller, (t) => {#date(y, t{0}, t{1}), t{2}})))
+    ),
+    TatilTablosu   = Table.Distinct(Table.Combine({SabitTablo, DegiskenTatiller}), {"Tarih"}),
+    TatilTarihleri = List.Buffer(TatilTablosu[Tarih]),
+    TatilAdlari    = List.Buffer(TatilTablosu[Ad]),
+
+    BugunHaftaBasi = Date.StartOfWeek(Bugun, Day.Monday),
+    BugunAyIdx     = Date.Year(Bugun) * 12 + Date.Month(Bugun),
+    BugunCeyrekIdx = Date.Year(Bugun) * 4 + Date.QuarterOfYear(Bugun),
+
+    Iki = (n as number) as text => Text.PadStart(Text.From(n), 2, "0"),
+
+    // ============================ SATIR ÜRETİCİ ============================
+    fnSatir = (d as date) as record =>
+        let
+            y   = Date.Year(d),
+            m   = Date.Month(d),
+            q   = Date.QuarterOfYear(d),
+            g   = Date.Day(d),
+            hg  = Date.DayOfWeek(d, Day.Monday) + 1,              // 1 = Pazartesi
+            persembe = Date.AddDays(d, 4 - hg),                   // ISO 8601: haftanın Perşembesi
+            isoYil   = Date.Year(persembe),
+            isoHafta = Number.IntegerDivide(Date.DayOfYear(persembe) - 1, 7) + 1,
+            haftaBasi = Date.AddDays(d, 1 - hg),
+            maliAy   = Number.Mod(m - MaliYilBaslangicAy + 12, 12) + 1,
+            maliYil  = if MaliYilBaslangicAy = 1 or m < MaliYilBaslangicAy then y else y + 1,   // bittiği yılın adıyla
+            maliCeyrek = Number.RoundUp(maliAy / 3),
+            tatilPoz = List.PositionOf(TatilTarihleri, d),
+            tatilMi  = tatilPoz >= 0,
+            haftaSonuMu = List.Contains(HaftaSonuGunleri, hg)
+        in
+            [
+                Tarih                 = d,
+                #"Tarih Anahtarı"     = y * 10000 + m * 100 + g,
+                Yıl                   = y,
+                #"Çeyrek No"          = q,
+                Çeyrek                = "Ç" & Text.From(q),
+                #"Yıl Çeyrek"         = Text.From(y) & " Ç" & Text.From(q),
+                #"Yıl Çeyrek Sıra"    = y * 10 + q,
+                #"Ay No"              = m,
+                Ay                    = Date.MonthName(d, Kultur),
+                #"Ay Kısa"            = Date.ToText(d, "MMM", Kultur),
+                #"Yıl Ay"             = Text.From(y) & "-" & Iki(m),
+                #"Yıl Ay Sıra"        = y * 100 + m,
+                #"Ay Yıl"             = Date.ToText(d, "MMM yyyy", Kultur),
+                Gün                   = g,
+                #"Yılın Günü"         = Date.DayOfYear(d),
+                #"Haftanın Günü No"   = hg,
+                #"Gün Adı"            = Date.DayOfWeekName(d, Kultur),
+                #"Gün Kısa"           = Date.ToText(d, "ddd", Kultur),
+                #"ISO Hafta"          = isoHafta,
+                #"ISO Yıl"            = isoYil,
+                #"ISO Yıl Hafta"      = Text.From(isoYil) & "-H" & Iki(isoHafta),
+                #"ISO Yıl Hafta Sıra" = isoYil * 100 + isoHafta,
+                #"Hafta Başı"         = haftaBasi,
+                #"Hafta Bitişi"       = Date.AddDays(haftaBasi, 6),
+                #"Ay Başı"            = Date.StartOfMonth(d),
+                #"Ay Sonu"            = Date.EndOfMonth(d),
+                #"Aydaki Gün Sayısı"  = Date.DaysInMonth(d),
+                #"Hafta Sonu mu"      = haftaSonuMu,
+                #"Resmi Tatil mi"     = tatilMi,
+                #"Tatil Adı"          = if tatilMi then TatilAdlari{tatilPoz} else null,
+                #"İş Günü mü"         = not haftaSonuMu and not tatilMi,
+                #"Ay Sonu mu"         = d = Date.EndOfMonth(d),
+                #"Mali Yıl No"        = maliYil,
+                #"Mali Yıl"           = "MY" & Text.From(maliYil),
+                #"Mali Çeyrek No"     = maliCeyrek,
+                #"Mali Çeyrek"        = "MÇ" & Text.From(maliCeyrek),
+                #"Mali Ay No"         = maliAy,
+                #"Gün Ofseti"         = Duration.Days(d - Bugun),
+                #"Hafta Ofseti"       = Duration.Days(haftaBasi - BugunHaftaBasi) / 7,
+                #"Ay Ofseti"          = y * 12 + m - BugunAyIdx,
+                #"Çeyrek Ofseti"      = y * 4 + q - BugunCeyrekIdx,
+                #"Yıl Ofseti"         = y - Date.Year(Bugun),
+                #"Bugün veya Öncesi mi" = d <= Bugun
+            ],
+
+    // ============================ TABLO ============================
+    TabloTipi = type table [
+        Tarih                 = date,
+        #"Tarih Anahtarı"     = Int64.Type,
+        Yıl                   = Int64.Type,
+        #"Çeyrek No"          = Int64.Type,
+        Çeyrek                = text,
+        #"Yıl Çeyrek"         = text,
+        #"Yıl Çeyrek Sıra"    = Int64.Type,
+        #"Ay No"              = Int64.Type,
+        Ay                    = text,
+        #"Ay Kısa"            = text,
+        #"Yıl Ay"             = text,
+        #"Yıl Ay Sıra"        = Int64.Type,
+        #"Ay Yıl"             = text,
+        Gün                   = Int64.Type,
+        #"Yılın Günü"         = Int64.Type,
+        #"Haftanın Günü No"   = Int64.Type,
+        #"Gün Adı"            = text,
+        #"Gün Kısa"           = text,
+        #"ISO Hafta"          = Int64.Type,
+        #"ISO Yıl"            = Int64.Type,
+        #"ISO Yıl Hafta"      = text,
+        #"ISO Yıl Hafta Sıra" = Int64.Type,
+        #"Hafta Başı"         = date,
+        #"Hafta Bitişi"       = date,
+        #"Ay Başı"            = date,
+        #"Ay Sonu"            = date,
+        #"Aydaki Gün Sayısı"  = Int64.Type,
+        #"Hafta Sonu mu"      = logical,
+        #"Resmi Tatil mi"     = logical,
+        #"Tatil Adı"          = nullable text,
+        #"İş Günü mü"         = logical,
+        #"Ay Sonu mu"         = logical,
+        #"Mali Yıl No"        = Int64.Type,
+        #"Mali Yıl"           = text,
+        #"Mali Çeyrek No"     = Int64.Type,
+        #"Mali Çeyrek"        = text,
+        #"Mali Ay No"         = Int64.Type,
+        #"Gün Ofseti"         = Int64.Type,
+        #"Hafta Ofseti"       = Int64.Type,
+        #"Ay Ofseti"          = Int64.Type,
+        #"Çeyrek Ofseti"      = Int64.Type,
+        #"Yıl Ofseti"         = Int64.Type,
+        #"Bugün veya Öncesi mi" = logical
+    ],
+
+    Takvim = Table.FromRecords(List.Transform(TarihListesi, fnSatir), TabloTipi)
+in
+    Takvim
+
+// =====================================================================
+//  "Sütuna Göre Sırala" eşleştirmeleri (modelde elle yapılır):
+//    Ay, Ay Kısa        -> Ay No
+//    Ay Yıl, Yıl Ay     -> Yıl Ay Sıra
+//    Çeyrek             -> Çeyrek No
+//    Yıl Çeyrek         -> Yıl Çeyrek Sıra
+//    Gün Adı, Gün Kısa  -> Haftanın Günü No
+//    ISO Yıl Hafta      -> ISO Yıl Hafta Sıra
+//    Mali Yıl           -> Mali Yıl No
+//    Mali Çeyrek        -> Mali Çeyrek No
+// =====================================================================

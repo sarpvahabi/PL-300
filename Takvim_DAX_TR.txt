@@ -1,0 +1,137 @@
+-- =====================================================================
+--  TAKVİM TABLOSU - DAX (HESAPLANMIŞ TABLO) - TÜRKÇE
+--  Kullanım: Power BI Desktop > Modelleme > Yeni tablo > tamamını yapıştırın.
+--  Sonra: "Tarih tablosu olarak işaretle" (Tarih sütunu) ve metin sütunları
+--  için "Sütuna göre sırala" ayarlarını yapın (dosya sonu).
+-- =====================================================================
+Takvim =
+-- ============================ PARAMETRELER ============================
+VAR _BaslangicYili = 2020          -- Takvimin ilk yılı
+VAR _IleriYil = 1                  -- Bugünün yılından sonra kaç yıl üretilecek
+VAR _MaliYilBaslangicAy = 1        -- Mali yılın ilk ayı (1 = Ocak; özel hesap dönemi için örn. 7)
+VAR _UtcFarkiSaat = 3              -- Türkiye = UTC+3 (Power BI Service UTC çalışır)
+
+-- Tarihi her yıl değişen tatiller (dini bayramlar, idari izinler).
+-- DİKKAT: 2026 tarihleri örnektir; resmi kaynaktan DOĞRULAYIN, diğer yılları ekleyin.
+-- Yarım günler (arife, 28 Ekim öğleden sonra) dahil değildir.
+VAR _DegiskenTatiller =
+    SELECTCOLUMNS (
+        {
+            ( DATE ( 2026, 3, 20 ), "Ramazan Bayramı 1. Gün" ),
+            ( DATE ( 2026, 3, 21 ), "Ramazan Bayramı 2. Gün" ),
+            ( DATE ( 2026, 3, 22 ), "Ramazan Bayramı 3. Gün" ),
+            ( DATE ( 2026, 5, 27 ), "Kurban Bayramı 1. Gün" ),
+            ( DATE ( 2026, 5, 28 ), "Kurban Bayramı 2. Gün" ),
+            ( DATE ( 2026, 5, 29 ), "Kurban Bayramı 3. Gün" ),
+            ( DATE ( 2026, 5, 30 ), "Kurban Bayramı 4. Gün" )
+        },
+        "@TatilTarihi", [Value1],
+        "@TatilAdi", [Value2]
+    )
+
+-- ============================ HAZIRLIK ============================
+VAR _Simdi = UTCNOW () + _UtcFarkiSaat / 24
+VAR _Bugun = DATE ( YEAR ( _Simdi ), MONTH ( _Simdi ), DAY ( _Simdi ) )
+VAR _BugunHaftaBasi = _Bugun - WEEKDAY ( _Bugun, 2 ) + 1
+VAR _BugunAyIdx = YEAR ( _Bugun ) * 12 + MONTH ( _Bugun )
+VAR _BugunCeyrekIdx = YEAR ( _Bugun ) * 4 + QUARTER ( _Bugun )
+VAR _Tarihler =
+    SELECTCOLUMNS (
+        CALENDAR ( DATE ( _BaslangicYili, 1, 1 ), DATE ( YEAR ( _Bugun ) + _IleriYil, 12, 31 ) ),
+        "Tarih", [Date]
+    )
+
+-- ============================ SÜTUNLAR ============================
+RETURN
+    GENERATE (
+        _Tarihler,
+        VAR _d = [Tarih]
+        VAR _y = YEAR ( _d )
+        VAR _m = MONTH ( _d )
+        VAR _q = QUARTER ( _d )
+        VAR _g = DAY ( _d )
+        VAR _hg = WEEKDAY ( _d, 2 )                      -- 1 = Pazartesi
+        VAR _Persembe = _d - _hg + 4                     -- ISO 8601: haftanın Perşembesi
+        VAR _IsoYil = YEAR ( _Persembe )
+        VAR _IsoHafta = WEEKNUM ( _d, 21 )
+        VAR _HaftaBasi = _d - _hg + 1
+        VAR _AySonu = EOMONTH ( _d, 0 )
+        VAR _MaliAy = MOD ( _m - _MaliYilBaslangicAy, 12 ) + 1
+        VAR _MaliYil = IF ( _MaliYilBaslangicAy = 1 || _m < _MaliYilBaslangicAy, _y, _y + 1 )  -- bittiği yılın adıyla
+        VAR _MaliCeyrek = ROUNDUP ( _MaliAy / 3, 0 )
+        VAR _SabitTatil =
+            SWITCH (
+                TRUE (),
+                _m = 1 && _g = 1, "Yılbaşı",
+                _m = 4 && _g = 23, "Ulusal Egemenlik ve Çocuk Bayramı",
+                _m = 5 && _g = 1, "Emek ve Dayanışma Günü",
+                _m = 5 && _g = 19, "Atatürk'ü Anma, Gençlik ve Spor Bayramı",
+                _m = 7 && _g = 15, "Demokrasi ve Millî Birlik Günü",
+                _m = 8 && _g = 30, "Zafer Bayramı",
+                _m = 10 && _g = 29, "Cumhuriyet Bayramı"
+            )
+        VAR _DegiskenTatil =
+            MAXX ( FILTER ( _DegiskenTatiller, [@TatilTarihi] = _d ), [@TatilAdi] )
+        VAR _TatilAdi = COALESCE ( _SabitTatil, _DegiskenTatil )
+        VAR _TatilMi = NOT ISBLANK ( _TatilAdi )
+        VAR _HaftaSonuMu = _hg >= 6                      -- Cumartesi çalışılıyorsa: _hg = 7
+        RETURN
+            ROW (
+                "Tarih Anahtarı", _y * 10000 + _m * 100 + _g,
+                "Yıl", _y,
+                "Çeyrek No", _q,
+                "Çeyrek", "Ç" & _q,
+                "Yıl Çeyrek", _y & " Ç" & _q,
+                "Yıl Çeyrek Sıra", _y * 10 + _q,
+                "Ay No", _m,
+                "Ay", FORMAT ( _d, "MMMM", "tr-TR" ),
+                "Ay Kısa", FORMAT ( _d, "MMM", "tr-TR" ),
+                "Yıl Ay", FORMAT ( _d, "yyyy-MM" ),
+                "Yıl Ay Sıra", _y * 100 + _m,
+                "Ay Yıl", FORMAT ( _d, "MMM yyyy", "tr-TR" ),
+                "Gün", _g,
+                "Yılın Günü", INT ( _d - DATE ( _y, 1, 1 ) ) + 1,
+                "Haftanın Günü No", _hg,
+                "Gün Adı", FORMAT ( _d, "dddd", "tr-TR" ),
+                "Gün Kısa", FORMAT ( _d, "ddd", "tr-TR" ),
+                "ISO Hafta", _IsoHafta,
+                "ISO Yıl", _IsoYil,
+                "ISO Yıl Hafta", _IsoYil & "-H" & FORMAT ( _IsoHafta, "00" ),
+                "ISO Yıl Hafta Sıra", _IsoYil * 100 + _IsoHafta,
+                "Hafta Başı", _HaftaBasi,
+                "Hafta Bitişi", _HaftaBasi + 6,
+                "Ay Başı", DATE ( _y, _m, 1 ),
+                "Ay Sonu", _AySonu,
+                "Aydaki Gün Sayısı", DAY ( _AySonu ),
+                "Hafta Sonu mu", _HaftaSonuMu,
+                "Resmi Tatil mi", _TatilMi,
+                "Tatil Adı", _TatilAdi,
+                "İş Günü mü", NOT _HaftaSonuMu && NOT _TatilMi,
+                "Ay Sonu mu", _d = _AySonu,
+                "Mali Yıl No", _MaliYil,
+                "Mali Yıl", "MY" & _MaliYil,
+                "Mali Çeyrek No", _MaliCeyrek,
+                "Mali Çeyrek", "MÇ" & _MaliCeyrek,
+                "Mali Ay No", _MaliAy,
+                "Gün Ofseti", INT ( _d - _Bugun ),
+                "Hafta Ofseti", INT ( INT ( _HaftaBasi - _BugunHaftaBasi ) / 7 ),
+                "Ay Ofseti", _y * 12 + _m - _BugunAyIdx,
+                "Çeyrek Ofseti", _y * 4 + _q - _BugunCeyrekIdx,
+                "Yıl Ofseti", _y - YEAR ( _Bugun ),
+                "Bugün veya Öncesi mi", _d <= _Bugun
+            )
+    )
+
+-- =====================================================================
+--  "Sütuna göre sırala" eşleştirmeleri:
+--    Ay, Ay Kısa        -> Ay No
+--    Ay Yıl, Yıl Ay     -> Yıl Ay Sıra
+--    Çeyrek             -> Çeyrek No
+--    Yıl Çeyrek         -> Yıl Çeyrek Sıra
+--    Gün Adı, Gün Kısa  -> Haftanın Günü No
+--    ISO Yıl Hafta      -> ISO Yıl Hafta Sıra
+--    Mali Yıl           -> Mali Yıl No
+--    Mali Çeyrek        -> Mali Çeyrek No
+--  Hafta Başı / Hafta Bitişi / Ay Başı / Ay Sonu sütunlarının veri türünü
+--  "Tarih" olarak ayarlayın (DAX bunları tarih/saat olarak üretir).
+-- =====================================================================

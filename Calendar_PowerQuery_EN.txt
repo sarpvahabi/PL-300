@@ -1,0 +1,180 @@
+// =====================================================================
+//  CALENDAR TABLE - POWER QUERY (M) - ENGLISH
+//  Usage: Power BI / Excel > Get Data > Blank Query > Advanced Editor,
+//         paste, and name the query "Calendar".
+//  After loading: "Mark as date table" (Date column) and set
+//  Sort by Column for the text columns (see end of file).
+// =====================================================================
+let
+    // ============================ PARAMETERS ============================
+    StartYear            = 2020,      // First year (starts on 1 January)
+    YearsAhead           = 1,         // Years to generate after the current year
+    FiscalYearStartMonth = 1,         // First month of the fiscal year (1 = January, e.g. 7 = July)
+    Culture              = "en-US",   // Language of month / day names
+    UtcOffsetHours       = 3,         // Türkiye = UTC+3 (Power BI Service runs in UTC)
+    WeekendDays          = {6, 7},    // 1 = Monday ... 7 = Sunday
+
+    // Holidays on the same day every year: {Month, Day, Name}
+    FixedHolidays = {
+        {1, 1,   "New Year's Day"},
+        {12, 25, "Christmas Day"}
+    },
+
+    // Holidays whose date changes every year. The row below is an example;
+    // replace with your own country's list and verify against an official source.
+    MovableHolidays = #table(
+        type table [Date = date, Name = text],
+        {
+            {#date(2026, 4, 3), "Good Friday"}
+        }
+    ),
+
+    // ============================ PREPARATION ============================
+    Today     = Date.From(DateTimeZone.RemoveZone(DateTimeZone.SwitchZone(DateTimeZone.UtcNow(), UtcOffsetHours))),
+    EndYear   = Date.Year(Today) + YearsAhead,
+    StartDate = #date(StartYear, 1, 1),
+    EndDate   = #date(EndYear, 12, 31),
+    DateList  = List.Dates(StartDate, Duration.Days(EndDate - StartDate) + 1, #duration(1, 0, 0, 0)),
+
+    AllYears = {StartYear..EndYear},
+    FixedTable = #table(
+        type table [Date = date, Name = text],
+        List.Combine(List.Transform(AllYears, (y) => List.Transform(FixedHolidays, (h) => {#date(y, h{0}, h{1}), h{2}})))
+    ),
+    HolidayTable = Table.Distinct(Table.Combine({FixedTable, MovableHolidays}), {"Date"}),
+    HolidayDates = List.Buffer(HolidayTable[Date]),
+    HolidayNames = List.Buffer(HolidayTable[Name]),
+
+    TodayWeekStart  = Date.StartOfWeek(Today, Day.Monday),
+    TodayMonthIdx   = Date.Year(Today) * 12 + Date.Month(Today),
+    TodayQuarterIdx = Date.Year(Today) * 4 + Date.QuarterOfYear(Today),
+
+    Pad2 = (n as number) as text => Text.PadStart(Text.From(n), 2, "0"),
+
+    // ============================ ROW BUILDER ============================
+    fnRow = (d as date) as record =>
+        let
+            y   = Date.Year(d),
+            m   = Date.Month(d),
+            q   = Date.QuarterOfYear(d),
+            dd  = Date.Day(d),
+            wd  = Date.DayOfWeek(d, Day.Monday) + 1,              // 1 = Monday
+            thursday = Date.AddDays(d, 4 - wd),                   // ISO 8601: Thursday of the week
+            isoYear  = Date.Year(thursday),
+            isoWeek  = Number.IntegerDivide(Date.DayOfYear(thursday) - 1, 7) + 1,
+            weekStart = Date.AddDays(d, 1 - wd),
+            fm  = Number.Mod(m - FiscalYearStartMonth + 12, 12) + 1,
+            fy  = if FiscalYearStartMonth = 1 or m < FiscalYearStartMonth then y else y + 1,   // named after ending year
+            fq  = Number.RoundUp(fm / 3),
+            hPos      = List.PositionOf(HolidayDates, d),
+            isHoliday = hPos >= 0,
+            isWeekend = List.Contains(WeekendDays, wd)
+        in
+            [
+                Date                  = d,
+                #"Date Key"           = y * 10000 + m * 100 + dd,
+                Year                  = y,
+                #"Quarter No"         = q,
+                Quarter               = "Q" & Text.From(q),
+                #"Year Quarter"       = Text.From(y) & " Q" & Text.From(q),
+                #"Year Quarter Key"   = y * 10 + q,
+                #"Month No"           = m,
+                Month                 = Date.MonthName(d, Culture),
+                #"Month Short"        = Date.ToText(d, "MMM", Culture),
+                #"Year Month"         = Text.From(y) & "-" & Pad2(m),
+                #"Year Month Key"     = y * 100 + m,
+                #"Month Year"         = Date.ToText(d, "MMM yyyy", Culture),
+                Day                   = dd,
+                #"Day of Year"        = Date.DayOfYear(d),
+                #"Weekday No"         = wd,
+                Weekday               = Date.DayOfWeekName(d, Culture),
+                #"Weekday Short"      = Date.ToText(d, "ddd", Culture),
+                #"ISO Week"           = isoWeek,
+                #"ISO Year"           = isoYear,
+                #"ISO Year Week"      = Text.From(isoYear) & "-W" & Pad2(isoWeek),
+                #"ISO Year Week Key"  = isoYear * 100 + isoWeek,
+                #"Week Start"         = weekStart,
+                #"Week End"           = Date.AddDays(weekStart, 6),
+                #"Month Start"        = Date.StartOfMonth(d),
+                #"Month End"          = Date.EndOfMonth(d),
+                #"Days in Month"      = Date.DaysInMonth(d),
+                #"Is Weekend"         = isWeekend,
+                #"Is Holiday"         = isHoliday,
+                #"Holiday Name"       = if isHoliday then HolidayNames{hPos} else null,
+                #"Is Working Day"     = not isWeekend and not isHoliday,
+                #"Is Month End"       = d = Date.EndOfMonth(d),
+                #"Fiscal Year No"     = fy,
+                #"Fiscal Year"        = "FY" & Text.From(fy),
+                #"Fiscal Quarter No"  = fq,
+                #"Fiscal Quarter"     = "FQ" & Text.From(fq),
+                #"Fiscal Month No"    = fm,
+                #"Day Offset"         = Duration.Days(d - Today),
+                #"Week Offset"        = Duration.Days(weekStart - TodayWeekStart) / 7,
+                #"Month Offset"       = y * 12 + m - TodayMonthIdx,
+                #"Quarter Offset"     = y * 4 + q - TodayQuarterIdx,
+                #"Year Offset"        = y - Date.Year(Today),
+                #"Is Past or Today"   = d <= Today
+            ],
+
+    // ============================ TABLE ============================
+    TableType = type table [
+        Date                  = date,
+        #"Date Key"           = Int64.Type,
+        Year                  = Int64.Type,
+        #"Quarter No"         = Int64.Type,
+        Quarter               = text,
+        #"Year Quarter"       = text,
+        #"Year Quarter Key"   = Int64.Type,
+        #"Month No"           = Int64.Type,
+        Month                 = text,
+        #"Month Short"        = text,
+        #"Year Month"         = text,
+        #"Year Month Key"     = Int64.Type,
+        #"Month Year"         = text,
+        Day                   = Int64.Type,
+        #"Day of Year"        = Int64.Type,
+        #"Weekday No"         = Int64.Type,
+        Weekday               = text,
+        #"Weekday Short"      = text,
+        #"ISO Week"           = Int64.Type,
+        #"ISO Year"           = Int64.Type,
+        #"ISO Year Week"      = text,
+        #"ISO Year Week Key"  = Int64.Type,
+        #"Week Start"         = date,
+        #"Week End"           = date,
+        #"Month Start"        = date,
+        #"Month End"          = date,
+        #"Days in Month"      = Int64.Type,
+        #"Is Weekend"         = logical,
+        #"Is Holiday"         = logical,
+        #"Holiday Name"       = nullable text,
+        #"Is Working Day"     = logical,
+        #"Is Month End"       = logical,
+        #"Fiscal Year No"     = Int64.Type,
+        #"Fiscal Year"        = text,
+        #"Fiscal Quarter No"  = Int64.Type,
+        #"Fiscal Quarter"     = text,
+        #"Fiscal Month No"    = Int64.Type,
+        #"Day Offset"         = Int64.Type,
+        #"Week Offset"        = Int64.Type,
+        #"Month Offset"       = Int64.Type,
+        #"Quarter Offset"     = Int64.Type,
+        #"Year Offset"        = Int64.Type,
+        #"Is Past or Today"   = logical
+    ],
+
+    Calendar = Table.FromRecords(List.Transform(DateList, fnRow), TableType)
+in
+    Calendar
+
+// =====================================================================
+//  "Sort by Column" mappings (set manually in the model):
+//    Month, Month Short       -> Month No
+//    Month Year, Year Month   -> Year Month Key
+//    Quarter                  -> Quarter No
+//    Year Quarter             -> Year Quarter Key
+//    Weekday, Weekday Short   -> Weekday No
+//    ISO Year Week            -> ISO Year Week Key
+//    Fiscal Year              -> Fiscal Year No
+//    Fiscal Quarter           -> Fiscal Quarter No
+// =====================================================================
